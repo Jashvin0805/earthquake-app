@@ -1,0 +1,232 @@
+---
+title: "Earthquake Explorer"
+subtitle: "Worldwide Earthquakes in 2025"
+author: "Jashvin Reddy Gundala"
+date: "December 12, 2026"
+footer: "STAT 440: Statistical Data Management"
+format:
+  revealjs:
+    slide-number: true
+    scrollable: false
+execute:
+  echo: false
+---
+
+```{r}
+#| include: false
+library(tidyverse)
+library(leaflet)
+library(DT)
+source("R/helper-functions.R")
+
+events <- load_earthquake_data()
+monthly <- summarize_by_month(events)
+fit <- linear_regression(events$depth, events$mag)
+
+cutoff_comparison <- bind_rows(
+  monthly |>
+    mutate(Cutoff = "4.0 or greater"),
+  events |>
+    filter(mag >= 6) |>
+    summarize_by_month() |>
+    mutate(Cutoff = "6.0 or greater")
+) |>
+  group_by(Cutoff) |>
+  filter(`Event Count` == max(`Event Count`)) |>
+  ungroup() |>
+  select(Cutoff, Month, `Event Count`)
+```
+
+## Why this project?
+
+A major earthquake can make the news, but it shows only a small part of what happened worldwide. A full year of U.S. Geological Survey (USGS) Earthquake records will give us a broader picture of where earthquakes occurred and how they varied in magnitude and depth.
+
+## Questions to Answer
+
+- Where were magnitude 4.0 or greater earthquakes most concentrated in 2025?
+- Does the month with the most recorded earthquakes change when the minimum magnitude rises from 4.0 to 6.0?
+- How strong is the linear relationship between earthquake depth and magnitude in the 2025 USGS records?
+
+## Data Source and Size
+
+- **Source**: [U.S. Geological Survey (USGS) Earthquake Catalog](https://earthquake.usgs.gov/earthquakes/search/)
+- **Coverage**: Worldwide, January 1 through December 31, 2025, in UTC.
+- **Size**: `r format(nrow(events))` records, one per recorded earthquake of magnitude 4.0 or greater.
+
+## Time and Location Fields
+
+|            |                                                         |
+|:-----------|:--------------------------------------------------------|
+| Field | Meaning and Use |
+| `time` | When the earthquake occurred, in UTC. Used for date filters and monthly counts. |
+| `place` | The USGS description of the event's location. Displayed in the table and map popups. |
+| `latitude`, `longitude` | Geographic coordinates in degrees. They position each marker on the map. |
+| `id`, `updated` | The catalog event identifier and the time the record was last updated. |
+
+## Magnitude and Depth Fields
+
+|            |                                                         |
+|:-----------|:--------------------------------------------------------|
+| Field   | Meaning and Use |
+| `mag` | The reported magnitude. Used for the cutoff comparison and as the outcome in the regression. |
+| `depth` | The reported depth in kilometers. Used as the predictor in the regression. |
+| `magType` | The type of magnitude reported. Available as an optional column in the event table. |
+
+## Network and Station Fields
+
+|            |                                                         |
+|:-----------|:--------------------------------------------------------|
+| Field | Meaning |
+| `net`, `locationSource`, `magSource` | The preferred network and the sources of the location and magnitude estimates. |
+| `nst`, `magNst` | The number of stations used for the location and magnitude estimates, respectively. |
+| `gap`, `dmin` | The largest gap between station directions and the distance to the nearest station, both in degrees. |
+
+## Measurement and Quality Fields
+
+|            |                                                         |
+|:-----------|:--------------------------------------------------------|
+| Field | Meaning |
+| `rms` | Root-mean-square travel-time residual, in seconds. It describes how closely calculated and observed arrival time agree. |
+| `horizontalError`, `depthError` | Reported uncertainties in horizontal position and depth, in kilometers. |
+| `magError` | Reported uncertainties in magnitude. |
+
+## What does the data set cover?
+
+- Records earthquakes worldwide from January 1 through December 31, 2025 (UTC).
+- Records earthquakes of magnitude 4.0 or greater.
+- The file contains no information on casualties or damage.
+
+## Extract
+
+- Used the USGS Earthquake Catalog to find worldwide earthquakes of magnitude 4.0 or greater from January 1 through December 31, 2025.
+- Selected CSV as the output format and read the query URL with `read_csv()`.
+
+## Transform
+
+- In the original download, every record was marked `reviewed` and classified as an `earthquake`. Since `status` and `type` had the same value in every row, I removed them from the working data set.
+- Used the USGS place description to create three fields for the app's location filters: distance and direction, region, and nation area.
+- For example `33 km WNW of Agat Village, Guam` gives `33 km WNW`, `Agat Village`, and `Guam`.
+
+## Load
+
+- The Shiny app reads the USGS CSV when it starts. If the query fails or returns no records, the app reads the saved CSV located at `data/earthquake-2025-data.csv`
+- Both the app and the slideshow use the same loader function named `load_earthquake_data()`, located inside the `R/helper-functions.R`.
+
+## Exploring the Dashboard (1 of 2)
+
+- **Overview** introduces the project and its three important questions.
+- **Data Explorer** shows a monthly chart, a searchable table with optional columns, and an interactive map. The sidebar filters update all three views.
+
+## Exploring the Dashboard (2 of 2)
+
+- **Results / Findings** shows findings from the full data set alongside the monthly summary and regression for the current sidebar filters from the **Data Explorer** tab.
+- **About the Project** explains the data source, how to use the app, and the references.
+
+The map, monthly chart, and scatter plot in the following slides use the full data set.
+
+## Where were the earthquakes concentrated?
+
+```{r}
+events |>
+  leaflet(height = 300) |>
+  addTiles(options = tileOptions(noWrap = TRUE)) |>
+  setMaxBounds(lng1 = -180, lat1 = -90, lng2 = 180, lat2 = 90) |>
+  setView(lng = 0, lat = 15, zoom = 2) |>
+  addCircleMarkers(
+    lng = ~longitude,
+    lat = ~latitude,
+    radius = ~mag * 2,
+    color = "orange",
+    fillOpacity = 0.65,
+    popup = ~paste0(
+      "Date / Time (UTC): ", format(time, "%m-%d-%Y %H:%M:%S", tz = "UTC"), "<br>",
+      "Place: ", place, "<br>",
+      "Location: ", location, "<br>",
+      "Region: ", region, "<br>",
+      "Nation Area: ", nation_area, "<br>",
+      "Magnitude ", mag, "<br>",
+      "Depth (km): ", depth
+    )
+  )
+```
+
+The map shows clusters around the Pacific, including near Japan and Indonesia and along the coast of South America.
+
+## Which month was busiest at magnitude 4.0 or greater?
+
+```{r}
+#| fig-align: center
+#| fig-width: 8
+#| fig-height: 3.2
+#| out-width: 70%
+events |>
+  mutate(
+    Month = month(as.Date(time, tz = "UTC"), label = TRUE, abbr = TRUE)
+  ) |>
+  ggplot(aes(x = Month)) +
+  geom_bar(fill = "darkcyan") +
+  labs(x = "Month", y = "Number of Earthquakes")
+```
+
+Looking at the bar plot above, July had the most recorded earthquakes at the 4.0 cutoff. This gives us a starting point for checking whether July was still the busiest month when we counted only larger earthquakes.
+
+## Did the busiest month change at magnitude 6.0 or greater?
+
+```{r}
+cutoff_comparison |>
+  datatable(
+    rownames = FALSE,
+    colnames = c("Minimum Magnitude", "Busiest Month", "Recorded Events"),
+    options = list(dom = "t")
+  )
+```
+
+Based on the table above, July ranked first at both cutoffs. It had 2,684 recorded earthquakes of magnitude 4.0 or greater, including 28 earthquakes of magnitude 6.0 or greater. The higher cutoff greatly reduced the count, and July still ranked first.
+
+## How strong was the relationship between depth and magnitude?
+
+```{r}
+#| fig-align: center
+#| fig-width: 8
+#| fig-height: 3.2
+#| out-width: 70%
+scatter_plot <- ggplot(events, aes(x = depth, y = mag)) +
+  geom_point(color = "steelblue", size = 4.5, alpha = 0.5) +
+  labs(
+    title = "Magnitude versus Depth (2025)",
+    x = "Depth (km)",
+    y = "Magnitude"
+  )
+
+if (!is.null(fit)) {
+  scatter_plot <- scatter_plot +
+    geom_abline(
+      slope = fit$slope,
+      intercept = fit$y_intercept,
+      color = "firebrick",
+      linewidth = 1.5
+    )
+}
+
+scatter_plot
+```
+
+**Line of Best Fit:** `r paste("Predicted Magnitude =", round(fit$y_intercept, 3), ifelse(fit$slope < 0, "-", "+"), round(abs(fit$slope), 5), "x depth (km)")`
+
+**R-Squared:** `r round(fit$r_squared, 4)`
+
+The fitted line slopes slightly downward. The model explains about `r round(100 * fit$r_squared, 2)`% of the variation in recorded magnitude, hence the linear relationship is weak.
+
+## Conclusion
+
+- **Implication** - Earthquakes formed visible clusters around parts of the Pacific, and depth alone explained a little of the variation in magnitude.
+- **Recommendation** - Include the minimum magnitude when comparing monthly earthquake counts. July turned out to be the busiest month at both cutoffs, but the counts were very different.
+- **Future Work** - Look at the earthquake records from other years to see if earthquake events cluster in the same places and if depth and magnitude are still weakly related.
+
+## References
+
+-   U.S. Geological Survey (USGS): [Earthquake Catalog](https://earthquake.usgs.gov/earthquakes/search/), [CSV Field Definitions](https://earthquake.usgs.gov/earthquakes/feed/v1.0/csv.php) and [Query for the 2025 Earthquake Data Set](https://earthquake.usgs.gov/fdsnws/event/1/query.csv?starttime=2025-01-01%2000:00:00&endtime=2025-12-31%2023:59:59.999&minmagnitude=4&eventtype=earthquake&orderby=time-asc)
+-   [Shiny for R Cheatsheet](https://shiny.posit.co/r/articles/start/cheatsheet/)
+-   [Leaflet for R Documentation](https://rstudio.github.io/leaflet/reference/index.html)
+-   [DT for R Documentation](https://rstudio.github.io/DT/)
+-   [Base R Documentation for `tryCatch()` and Error Handling function](https://stat.ethz.ch/R-manual/R-devel/library/base/html/conditions.html)
